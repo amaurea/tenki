@@ -1,7 +1,7 @@
 import argparse
 parser = argparse.ArgumentParser()
 parser.add_argument("imap")
-parser.add_argument("ivar")
+parser.add_argument("ivar", nargs="?", default=None)
 parser.add_argument("omap")
 parser.add_argument("-m", "--mask", type=str,   default=None)
 parser.add_argument("-y", "--ly",   type=float, default=4000)
@@ -90,6 +90,18 @@ def filter_riseset(imap, ivar, riseset, filter, tol=1e-4, ref=0.9):
 	omap *= imap != 0
 	return omap
 
+def get_ivar(fname, map):
+	if fname is None:
+		# Build an ivar based on the exposed area, downweighting very bright signals
+		mask = np.any(map !=0, 0)
+		down = 30
+		v = np.sum(enmap.downgrade(map**2, down, inclusive=True).preflat,0)/down**2
+		v = enmap.upgrade(v, down, oshape=mask.shape, inclusive=True)
+		with utils.nowarn():
+			ivar = utils.remove_nan(1/v)*mask
+		return ivar.astype(map.dtype)
+	else: return enmap.read_map(fname).preflat[0].astype(map.dtype, copy=False)
+
 lbounds = np.array([args.ly, args.lx])
 imap    = enmap.read_map(args.imap)
 dtype   = imap.dtype
@@ -98,7 +110,7 @@ filter  = build_filter(imap.shape, imap.wcs, lbounds, dtype=dtype)
 if   args.mode == "simple":
 	omap = filter_simple(imap, filter)
 elif args.mode == "weighted":
-	ivar = enmap.read_map(args.ivar).preflat[0].astype(dtype, copy=False)
+	ivar = get_ivar(args.ivar, imap)
 	if args.mask:
 		ivar *= 1-enmap.read_map(args.mask, geometry=ivar.geometry).preflat[0]
 	omap = filter_weighted(imap, ivar, filter); del ivar

@@ -10,7 +10,7 @@ parser.add_argument(      "--bsize", type=float, default=100000)
 parser.add_argument("-c", "--cont",  action="store_true")
 parser.add_argument("-F", "--finish",action="store_true", help="Whether to output potentially incomplete files")
 args = parser.parse_args()
-import numpy as np, warnings, yaml
+import numpy as np, warnings, yaml, contextlib
 from pixell import bunch, utils, mpi, sqlite
 import fast_g3
 
@@ -189,13 +189,30 @@ def read_boresight(g3file):
 	gdata = g3file.read_tsmap(["lat.acu.feeds.acu_udp_stream/ACU_broadcast/Corrected_Azimuth", "lat.acu.feeds.acu_udp_stream/ACU_broadcast/Corrected_Elevation"])
 	return {"ctime": gdata["times"], "data": np.array([gdata["Corrected_Azimuth"], gdata["Corrected_Elevation"]])}
 
+def read_yaml(fname):
+	with open(fname, "r") as ifile:
+		return yaml.safe_load(ifile)
+
+@contextlib.contextmanager
+def open_hk(dbfile):
+	if dbfile.endswith(".db") or dbfile.endswith(".sqlite"):
+		with sqlite.open(dbfile, "ro") as f:
+			yield f
+	elif dbfile.endswith(".cfg"):
+		cfg = read_yaml(dbfile)
+		u   = cfg["db_url"]
+		import psycopg
+		with psycopg.connect(dbname=u["database"], user=u["username"], password=u["password"], host="storage2") as f:
+			yield f
+
 # We use a hardcoded t0 instead of a more complicated query because hkdb queries involving
 # hk_frames are quite slow
 def get_sens_files(hkdb, root="", t0=1776500000):
 	fnames = []
 	ranges = []
-	with sqlite.open(hkdb, "ro") as db:
+	with open_hk(hkdb) as db:
 		for fname, t1, t2 in db.execute("select path, start_time, end_time from hk_files order by start_time"):
+			if isinstance(fname, bytes): fname = fname.decode()
 			fname = os.path.join(root, fname)
 			fnames.append(fname)
 			ranges.append((t1,t2))
@@ -309,7 +326,7 @@ class Reader:
 		# Prune to those hit
 		fhits = np.sum(nhit,-1)
 		good  = fhits > 0
-		nhit, data = nhit[good], data[good]
+		nhit, data, fields = nhit[good], data[good], np.array(self.fields)[good]
 		if nhit.size == 0: return None
 		# Prune to exposed sample range
 		ntot = np.sum(nhit,0)
@@ -320,7 +337,7 @@ class Reader:
 		mask_turn = build_turn_mask(bore_data[0])
 		mask_turn = adjust_mask(mask_turn, dt=self.dt)
 		mask_hit  = nhit>0
-		return bunch.Bunch(ctime=ctime, data=data, bore=bore_data, mask_hit=mask_hit, mask_turn=mask_turn)
+		return bunch.Bunch(ctime=ctime, data=data, bore=bore_data, fields=fields, mask_hit=mask_hit, mask_turn=mask_turn)
 	def _read_helper(self, srange, resampler, fdata, nhit, finish=False):
 		si1, si2 = srange
 		while wbuf := resampler.pop(finish=finish):
